@@ -300,7 +300,7 @@ function render(){
   el('content').innerHTML=KombuStockTable.render(db,product,year,query);
  }else if(view==='logs'){
   rows=p.records.filter(r=>(!year||(r.year||'R7')===year)&&(!query||[detail(r),r.memo].join(' ').includes(query))).slice().sort((a,b)=>Number(!!a.inventoryCancelledAt)-Number(!!b.inventoryCancelledAt)||String(b.date).localeCompare(String(a.date)));
-  const movementRows=rows.map(r=>{const cancelled=!!r.inventoryCancelledAt,linked=!!(r.shipmentId||r.faxboxShipmentId);const action=linked?'出荷依頼から操作':cancelled?'<button type="button" data-restore-movement="'+esc(r.id)+'">取消を戻す</button>':'<button type="button" data-cancel-movement="'+esc(r.id)+'">取消</button>';return '<tr'+(cancelled?' class="movement-cancelled"':'')+'><td>'+esc(r.date||'')+'</td><td>'+(r.type==='out'?'出庫':'入庫')+'</td><td>'+esc(r.year||'R7')+'</td><td>'+esc(detail(r))+'</td><td>'+fmt(r.qty)+'</td><td>'+esc(r.memo||'')+'</td><td>'+(cancelled?'取消済':'')+'</td><td>'+action+'</td></tr>';}).join('');
+  const movementRows=rows.map(r=>{const cancelled=!!r.inventoryCancelledAt,linked=!!(r.shipmentId||r.faxboxShipmentId);const action=cancelled?'<button type="button" data-restore-movement="'+esc(r.id)+'">取消を戻す</button>':'<button type="button" data-cancel-movement="'+esc(r.id)+'">'+(linked?'取消（出荷連動）':'取消')+'</button>';return '<tr'+(cancelled?' class="movement-cancelled"':'')+'><td>'+esc(r.date||'')+'</td><td>'+(r.type==='out'?'出庫':'入庫')+'</td><td>'+esc(r.year||'R7')+'</td><td>'+esc(detail(r))+'</td><td>'+fmt(r.qty)+'</td><td>'+esc(r.memo||'')+'</td><td>'+(cancelled?'取消済':'')+'</td><td>'+action+'</td></tr>';}).join('');
   el('content').innerHTML='<div class="tablewrap"><table><thead><tr><th>日付</th><th>区分</th><th>年産</th><th>明細</th><th>数量</th><th>備考</th><th>状態</th><th>操作</th></tr></thead><tbody>'+movementRows+'</tbody></table></div>';
   el('content').querySelectorAll('[data-cancel-movement],[data-restore-movement]').forEach(b=>{b.disabled=!writable;b.onclick=()=>globalThis.KombuCloud.setMovementCancelled(b.dataset.cancelMovement||b.dataset.restoreMovement,!b.hasAttribute('data-restore-movement')).catch(e=>globalThis.KombuCloud.message(e.message));});
  }else if(view==='waybills'){
@@ -338,9 +338,10 @@ globalThis.KombuCloud={get reviewEnabled(){return reviewEnabled;},get reviewWrit
    if(!this.writable)throw Error('入出庫データを変更する権限がありません。');
    const next=clone(db),records=next.products[product]?.records||[],r=records.find(x=>String(x.id)===String(recordId));
    if(!r)throw Error('入出庫データが見つかりません。');
-   if(r.shipmentId||r.faxboxShipmentId)throw Error('出荷依頼に連動した出庫は、出荷依頼画面から操作してください。');
    if(!!r.inventoryCancelledAt===!!cancelled)return;
-   if(!confirm(cancelled?'この入出庫データを取り消しますか？在庫計算から除外されます。':'取消を戻して、在庫に再反映しますか？'))return;
+   const linked=!!(r.shipmentId||r.faxboxShipmentId);
+   const prompt=cancelled?(linked?'この出庫記録を取り消しますか？在庫計算から除外されます。出荷依頼の状態は維持します。':'この入出庫データを取り消しますか？在庫計算から除外されます。'):'取消を戻して、在庫に再反映しますか？';
+   if(!confirm(prompt))return;
    const at=new Date().toISOString();
    r.inventoryCancellationHistory=Array.isArray(r.inventoryCancellationHistory)?r.inventoryCancellationHistory:[];
    r.inventoryCancellationHistory.push({at,status:cancelled?'cancelled':'restored'});
