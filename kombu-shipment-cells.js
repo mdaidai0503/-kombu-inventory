@@ -7,7 +7,8 @@ const number=x=>{const s=norm(x);return s!==''&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/
 const unitOf=r=>r.unit||r.purchase_unit||'';
 const fmt=x=>Number(x||0).toLocaleString('ja-JP',{maximumFractionDigits:10});
 function token(p,r){return p+':'+root.KombuModel.key(p,r);}
-function label(p,r){return [root.KombuModel.PRODUCTS[p],r.year,...(p==='hidaka'?[r.location,r.section,r.grade]:[r.coop,r.season,r.group,r.item]),...(p.startsWith('rausu_')?[unitOf(r)]:[])].filter(Boolean).join(' / ');}
+function label(p,r){return [root.KombuModel.PRODUCTS[p],r.year,...(p==='hidaka'?[r.location,r.section,r.grade]:[r.coop,r.season,r.group,r.item]),...(usesUnit(p)?[unitOf(r)]:[])].filter(Boolean).join(' / ');}
+const usesUnit=p=>p.startsWith('rausu_')||p==='kitami';
 const isKg=(p,l)=>p.startsWith('rausu_')&&/^(kg|キロ|㎏|キログラム)$/i.test(norm(unitOf(l)));
 function quantity(item){return number(item.count);}
 function countOf(l){return l.shipmentCount!==undefined?Number(l.shipmentCount):Number(l.qty||0);}
@@ -33,7 +34,7 @@ function setQuantity(lines,p,line,value){
  const k=token(p,line),old=lines.filter(l=>token(l.product,l)===k);
  const refs=old.flatMap(l=>l.quoteRefs||[]);
  for(let i=lines.length-1;i>=0;i--)if(token(lines[i].product,lines[i])===k)lines.splice(i,1);
- const fields=p==='hidaka'?['year','location','section','grade']:['year','coop','season','group','item',...(p.startsWith('rausu_')?['unit']:[])];
+ const fields=p==='hidaka'?['year','location','section','grade']:['year','coop','season','group','item',...(usesUnit(p)?['unit']:[])];
  const dimensions=Object.fromEntries(fields.map(f=>[f,f==='unit'?unitOf(line):line[f]]));
  if(q>0)lines.push({...dimensions,product:p,qty:q,...(refs.length?{quoteRefs:refs}:{})});
 }
@@ -67,7 +68,7 @@ function rausuPages(p,year,unit,db,lines){
   return {cells};
  });
 }
-function pages(p,year,unit,db,lines){return p.startsWith('rausu_')?rausuPages(p,year,unit,db,lines):[{cells:regularCells(p,year)}];}
+function pages(p,year,unit,db,lines){if(p==='kitami')return root.KombuKitami.shipmentPages(year,unit,db,lines);return p.startsWith('rausu_')?rausuPages(p,year,unit,db,lines):[{cells:regularCells(p,year)}];}
 function classificationKey(p,line){return token(p,{...line,year:'',unit:'',purchase_unit:''});}
 function classificationChoices(db){
  const unique=new Map();for(const p of Object.keys(root.KombuModel.PRODUCTS))for(const l of root.KombuModel.stock(db,p)){
@@ -135,7 +136,7 @@ function resolveQuoteRows(db,rows,choices,year,product,unit){
  for(const row of rows){const allocations=[];if(!row.skip)for(const a of row.allocations){
   const selected=choices.find(c=>c.key===a.stock);if(!selected)throw Error('商品 '+(row.index+1)+' の自動判定を確認してください。');
   let candidates=root.KombuModel.stock(db,selected.p).filter(l=>l.year===year&&classificationKey(selected.p,l)===selected.key);
-  if(selected.p===product&&selected.p.startsWith('rausu_')&&unit)candidates=candidates.filter(l=>unitOf(l)===unit);
+  if(selected.p===product&&usesUnit(selected.p)&&unit)candidates=candidates.filter(l=>unitOf(l)===unit);
   if(candidates.length!==1)throw Error('商品 '+(row.index+1)+'：選択した年産の在庫・数量単位を一意に特定できません。年産や分類を確認してください。');
   const line=candidates[0],key=token(selected.p,line);if(!stocks.some(s=>s.key===key))stocks.push({p:selected.p,line,key});allocations.push({...a,stock:key});
  }resolved.push({...row,allocations});}return {rows:resolved,stocks};
@@ -145,7 +146,7 @@ function allocateQuote(db,lines,quote,rows,stockRows){
  for(const r of rows){if(r.skip)continue;for(const [j,a]of r.allocations.entries()){
   const stock=stockRows.find(s=>s.key===a.stock),q=number(a.qty);if(!stock||!Number.isFinite(q)||q<=0)throw Error('商品 '+(r.index+1)+' の在庫と出荷数を指定するか、「今回は取り込まない」を選んでください。');
   const allocationId=quote.quoteId+':'+r.index+':'+j;if(used.has(allocationId))throw Error('この見積明細はすでに取込み済みです。数量変更は帳票セルで行ってください。');
-  if(!stock.p.startsWith('rausu_')&&!regularCells(stock.p,stock.line.year).some(c=>M.key(stock.p,c.line)===M.key(stock.p,stock.line)))throw Error(label(stock.p,stock.line)+' は標準帳票の分類と一致しません。在庫の分類を確認してください。');
+  if(!usesUnit(stock.p)&&!regularCells(stock.p,stock.line.year).some(c=>M.key(stock.p,c.line)===M.key(stock.p,stock.line)))throw Error(label(stock.p,stock.line)+' は標準帳票の分類と一致しません。在庫の分類を確認してください。');
   const kg=isKg(stock.p,stock.line),pack=kg?quotePackWeight(r.item):1,old=next.find(l=>token(l.product,l)===stock.key),totalWeight=Number(old?.qty||0)+q*pack,available=M.stock(db,stock.p).find(r=>M.key(stock.p,r)===M.key(stock.p,stock.line))?.qty||0;
   if(kg&&old&&(!(old.kgPerCount>0)||Number(old.kgPerCount)!==pack))throw Error('同じ在庫に1本重量の異なる明細があります。1本あたり重量を揃えてください。');
   if(totalWeight>available)throw Error(label(stock.p,stock.line)+' の出荷可能在庫を超えています。');
@@ -157,7 +158,7 @@ function mount({host,lines,getDb,getShipment,onChange,product,year}){
  const sheets=new Map(),packWeights=new Map();
  function factorFor(p,y,u){return packWeights.get(JSON.stringify([p,y,u]))||lines.find(l=>l.product===p&&l.year===y&&unitOf(l)===u&&l.kgPerCount>0)?.kgPerCount||'';}
  function addSheet(p,y,u=''){sheets.set(JSON.stringify([p,y,u]),{p,y,u});}
- for(const l of lines)addSheet(l.product,l.year,l.product.startsWith('rausu_')?unitOf(l):'');
+ for(const l of lines)addSheet(l.product,l.year,usesUnit(l.product)?unitOf(l):'');
  if(!sheets.size)addSheet(selectedProduct,selectedYear);
  host.innerHTML=`<style>
  .shipment-paper-scroll{overflow:auto;max-height:80vh;background:#e5eae6;padding:10px;margin:10px 0}.shipment-paper{position:relative;margin:auto;background:white;box-shadow:0 1px 5px #0003}.shipment-paper canvas{display:block;width:100%;height:100%}
@@ -179,15 +180,15 @@ function mount({host,lines,getDb,getShipment,onChange,product,year}){
   el('[data-paper-year]').innerHTML='<option value="">年産を選択</option>'+ys.map(y=>`<option ${y===selectedYear?'selected':''}>${esc(y)}</option>`).join('');
   const units=[...new Set([...M.stock(getDb(),selectedProduct),...lines.filter(l=>l.product===selectedProduct)].filter(l=>!selectedYear||l.year===selectedYear).map(unitOf).filter(Boolean))];
   if(!units.includes(selectedUnit))selectedUnit=units.length===1?units[0]:'';
-  el('[data-unit-label]').hidden=!selectedProduct.startsWith('rausu_');el('[data-paper-unit]').innerHTML='<option value="">単位を選択</option>'+units.map(u=>`<option ${u===selectedUnit?'selected':''}>${esc(u)}</option>`).join('');
+  el('[data-unit-label]').hidden=!usesUnit(selectedProduct);el('[data-paper-unit]').innerHTML='<option value="">単位を選択</option>'+units.map(u=>`<option ${u===selectedUnit?'selected':''}>${esc(u)}</option>`).join('');
  }
  el('[data-paper-product]').onchange=e=>{selectedProduct=e.target.value;controls();};
  el('[data-paper-year]').onchange=e=>{selectedYear=e.target.value;controls();};
  el('[data-paper-unit]').onchange=e=>selectedUnit=e.target.value;
- el('[data-add-paper]').onclick=()=>{if(!selectedYear){error('年産を選択してください。');return;}if(selectedProduct.startsWith('rausu_')&&!selectedUnit){error('この年産の羅臼在庫に数量単位がありません。入庫データを先に確認してください。');return;}addSheet(selectedProduct,selectedYear,selectedProduct.startsWith('rausu_')?selectedUnit:'');drawPapers();};
+ el('[data-add-paper]').onclick=()=>{if(!selectedYear){error('年産を選択してください。');return;}if(usesUnit(selectedProduct)&&!selectedUnit){error('年産と数量単位を選択してください。入庫データの単位も確認できます。');return;}addSheet(selectedProduct,selectedYear,usesUnit(selectedProduct)?selectedUnit:'');drawPapers();};
  let active=[];
- function context(p,y,u){const base=getShipment(),actual=lines.filter(l=>l.product===p&&l.year===y&&(!p.startsWith('rausu_')||unitOf(l)===u));
-  const seeds=p.startsWith('rausu_')?M.stock(getDb(),p).filter(r=>r.year===y&&unitOf(r)===u).map(r=>({...r,qty:0})):[];
+ function context(p,y,u){const base=getShipment(),actual=lines.filter(l=>l.product===p&&l.year===y&&(!usesUnit(p)||unitOf(l)===u));
+  const seeds=usesUnit(p)?M.stock(getDb(),p).filter(r=>r.year===y&&unitOf(r)===u).filter(r=>p!=='kitami'||r.qty!==0).map(r=>({...r,qty:0,...(p==='kitami'?{layoutOnly:true}:{})})):[];
   const paperLines=[...seeds,...actual.map(l=>({...l,unit:unitOf(l)})),...(actual.length||seeds.length?[]:[{year:y,qty:0}])];
   return {...base,lines:paperLines.map(l=>p.startsWith('rausu_')?{...l,qty:isKg(p,l)&&l.shipmentCount===undefined&&factorFor(p,y,u)?Number(l.qty||0)/Number(factorFor(p,y,u)):countOf(l),unit:'本'}:l)};
  }
@@ -195,17 +196,17 @@ function mount({host,lines,getDb,getShipment,onChange,product,year}){
  function drawPapers(){active=[];const area=el('[data-paper-pages]');area.replaceChildren();const visible=new Set();
   for(const {p,y,u}of sheets.values()){
    const kg=isKg(p,{unit:u}),factor=number(factorFor(p,y,u));
-   const group=document.createElement('section');group.innerHTML=`<h4>${esc(M.PRODUCTS[p])} · ${esc(y)}年産 ／ 数量：本</h4>${kg?'<label>1本あたり重量（kg）<input data-pack-weight type="number" min="0.000001" step="any" value="'+esc(factorFor(p,y,u))+'"></label><p>帳票には本数を表示し、在庫は本数×1本重量のkgで引き落とします。</p>':''}`;area.append(group);
+   const group=document.createElement('section');group.innerHTML=`<h4>${esc(M.PRODUCTS[p])} · ${esc(y)}年産 ／ 数量：${esc(p==='kitami'?u:'本')}</h4>${kg?'<label>1本あたり重量（kg）<input data-pack-weight type="number" min="0.000001" step="any" value="'+esc(factorFor(p,y,u))+'"></label><p>帳票には本数を表示し、在庫は本数×1本重量のkgで引き落とします。</p>':''}`;area.append(group);
    if(kg)group.querySelector('[data-pack-weight]').onchange=e=>{const pack=number(e.target.value);if(!(pack>0)){e.target.setCustomValidity('1本あたり重量を入力してください。');error('1本あたり重量を入力してください。');return;}e.target.setCustomValidity('');packWeights.set(JSON.stringify([p,y,u]),pack);for(const l of lines.filter(l=>l.product===p&&l.year===y&&unitOf(l)===u)){const count=l.shipmentCount===undefined?Number(l.qty)/pack:countOf(l);Object.assign(l,{shipmentCount:count,kgPerCount:pack,qty:count*pack});}onChange();drawPapers();};
    const info=pages(p,y,u,getDb(),lines),canvases=root.KombuOriginalPdf.canvases(p,context(p,y,u)),holders=[];
-   info.forEach((page,index)=>{const canvas=canvases[index];if(!canvas)return;const scroll=document.createElement('div');scroll.className='shipment-paper-scroll';const paper=document.createElement('div');paper.className='shipment-paper';paper.style.width=canvas.width+'px';paper.style.height=canvas.height+'px';paper.append(canvas);scroll.append(paper);group.append(scroll);holders.push(paper);
+   info.forEach((page,index)=>{const canvas=canvases[index];if(!canvas)return;const scroll=document.createElement('div');scroll.className='shipment-paper-scroll';const paper=document.createElement('div');paper.className='shipment-paper';const paperWidth=p==='kitami'?Math.min(1080,canvas.width):canvas.width;paper.style.width=paperWidth+'px';paper.style.height=canvas.height*paperWidth/canvas.width+'px';paper.append(canvas);scroll.append(paper);group.append(scroll);holders.push(paper);
     page.cells.forEach(cell=>{const input=document.createElement('input'),k=token(p,cell.line),existing=lines.filter(l=>token(l.product,l)===k).reduce((a,l)=>a+(kg&&l.shipmentCount===undefined?(factor>0?Number(l.qty)/factor:0):countOf(l)),0),stockQty=available(p,cell.line),av=kg?(factor>0?stockQty/factor:0):stockQty;visible.add(k);
      input.type='number';input.min='0';input.step='any';input.inputMode='decimal';input.className='shipment-cell';input.value=existing||'';
-     input.style.cssText=`left:${cell.x/canvas.width*100}%;top:${cell.y/canvas.height*100}%;width:${cell.w/canvas.width*100}%;height:${cell.h/canvas.height*100}%;font-size:${Math.min(24,cell.h*.62)}px`;
-     const caption=label(p,cell.line)+' ／ 出荷可能本数 '+fmt(av)+' 本'+(kg?'（在庫 '+fmt(stockQty)+' kg ／ 1本 '+(factor>0?fmt(factor):'未設定')+' kg）':'');input.title=caption;input.setAttribute('aria-label',caption);input.setAttribute('aria-invalid',String(existing>av));
+     input.style.cssText=`left:${cell.x/canvas.width*100}%;top:${cell.y/canvas.height*100}%;width:${cell.w/canvas.width*100}%;height:${cell.h/canvas.height*100}%;font-size:${Math.min(24,cell.h*.62)*(p==='kitami'?paperWidth/canvas.width:1)}px`;
+     const caption=label(p,cell.line)+(p==='kitami'?' ／ 出荷可能数量 '+fmt(av)+' '+u:' ／ 出荷可能本数 '+fmt(av)+' 本')+(kg?'（在庫 '+fmt(stockQty)+' kg ／ 1本 '+(factor>0?fmt(factor):'未設定')+' kg）':'');input.title=caption;input.setAttribute('aria-label',caption);input.setAttribute('aria-invalid',String(existing>av));
      input.onfocus=()=>el('.shipment-cell-status').textContent=caption;
      input.oninput=()=>{const q=input.value===''?0:number(input.value);input.setAttribute('aria-invalid',String(input.validity.badInput||!Number.isFinite(q)||q<0||q>av));try{if(input.validity.badInput)throw Error('本数を確認してください。');setShipmentCount(lines,p,cell.line,q,factor);el('.shipment-cell-status').textContent=caption+(q>av?'　⚠ 在庫不足':'');changed();}catch(e){input.setAttribute('aria-invalid','true');el('.shipment-cell-status').textContent=e.message;}};
-     paper.append(input);
+     if(p==='kitami'){input.dataset.kitamiDistrict=cell.line.coop;input.onkeydown=e=>{if(e.key!=='Enter'||e.isComposing||e.keyCode===229||e.shiftKey||e.ctrlKey||e.altKey||e.metaKey)return;e.preventDefault();const same=[...paper.querySelectorAll('input')].filter(x=>x.dataset.kitamiDistrict===input.dataset.kitamiDistrict),next=same[same.indexOf(input)+1];if(next){next.focus();next.select();}};}paper.append(input);
     });
    });active.push({p,y,u,holders});
   }
@@ -238,14 +239,15 @@ function mount({host,lines,getDb,getShipment,onChange,product,year}){
   holder.querySelectorAll('[data-split]').forEach(e=>e.onclick=()=>{quoteRows[+e.dataset.split].allocations.push({stock:'',qty:''});drawQuote();});
   el('[data-import]').onclick=()=>{try{
    const resolved=resolveQuoteRows(getDb(),quoteRows,stockRows,selectedYear,selectedProduct,selectedUnit),imported=allocateQuote(getDb(),lines,quote,resolved.rows,resolved.stocks),count=imported.count;
-   lines.splice(0,lines.length,...imported.lines);for(const l of lines)addSheet(l.product,l.year,l.product.startsWith('rausu_')?unitOf(l):'');
+   lines.splice(0,lines.length,...imported.lines);for(const l of lines)addSheet(l.product,l.year,usesUnit(l.product)?unitOf(l):'');
    error(quote.quoteId+'：'+count+'件を帳票へ追加しました。出荷先と出荷元を確認してください。');onChange();drawPapers();
   }catch(e){el('[data-allocation-error]').textContent=e.message;error(e.message);}};
  }
- el('[data-import]').onclick=()=>error('先に見積を選択してください。');controls();if(selectedProduct.startsWith('rausu_')&&!lines.length){sheets.clear();if(selectedUnit)addSheet(selectedProduct,selectedYear,selectedUnit);}drawPapers();
+ el('[data-import]').onclick=()=>error('先に見積を選択してください。');controls();if(usesUnit(selectedProduct)&&!lines.length){sheets.clear();if(selectedUnit)addSheet(selectedProduct,selectedYear,selectedUnit);}drawPapers();
  return {refresh:drawCanvases};
 }
 const originalCanvases=root.KombuOriginalPdf.canvases;
 root.KombuOriginalPdf.canvases=(p,s)=>originalCanvases(p,p.startsWith('rausu_')?{...s,lines:(s.lines||[]).map(l=>l.shipmentCount!==undefined?{...l,qty:countOf(l),unit:'本'}:l)}:s);
 root.KombuShipmentCells={mount,regularCells,rausuPages,pages,setQuantity,setShipmentCount,quantity,countOf,quotePackWeight,number,label,allocateQuote,quoteDestination,classificationChoices,classificationKey,recognizeQuoteItem,resolveQuoteRows};
 })(typeof window!=='undefined'?window:globalThis);
+
